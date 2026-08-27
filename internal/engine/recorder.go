@@ -74,7 +74,7 @@ func (e *Engine) RecordMeasurement(in RecordMeasurementInput) (RecordMeasurement
 		})
 		run, _ = e.store.Runs().Get(run.ID)
 	}
-	e.recordEvent(domain.EventMeasurementRecorded, "", run.DeviceID, "recorded phase "+string(phase.Kind))
+	e.recordEvent(domain.EventMeasurementRecorded, run.ID, run.DeviceID, "recorded phase "+string(phase.Kind))
 	complete := run.IsComplete(e.store.Measurements().ForRun(run.ID))
 	summary := domain.BuildSummary(run, e.store.Measurements().ForRun(run.ID), e.now())
 	result := RecordMeasurementResult{

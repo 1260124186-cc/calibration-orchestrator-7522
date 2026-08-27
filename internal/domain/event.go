@@ -41,6 +41,8 @@ func NewEvent(id string, kind EventKind, runID, deviceID, detail string, at time
 }
 
 // BelongsToRun 报告事件是否应出现在一次运行的时间线中。
+// 仅当事件的 RunID 与查询的运行 ID 一致时才归属该运行，
+// 避免不同运行之间混入彼此的事件。
 func (e Event) BelongsToRun(runID string) bool {
-	return e.RunID == runID || e.Kind == EventRunScheduled
+	return e.RunID == runID
 }

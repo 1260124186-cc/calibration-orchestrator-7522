@@ -28,7 +28,7 @@ func (e *Engine) RunTimeline(runID string) ([]domain.Event, error) {
 	if _, err := e.store.Runs().Get(runID); err != nil {
 		return nil, err
 	}
-	return e.store.Timeline().ForDevice(runID), nil
+	return e.store.Timeline().ForRun(runID), nil
 }
 
 // DeviceRuns 返回某台设备的全部运行，按创建时间排序。
