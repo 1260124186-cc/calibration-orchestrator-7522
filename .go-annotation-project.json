@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "name": "calibration-orchestrator",
+  "summary": "管理实验室设备校准计划、测量运行与质量复核的离线 HTTP 服务",
+  "project_type": "实验设备校准运行 Web 服务",
+  "delivery_intro": "一款后端服务，处理设备校准计划、阶段测量和质量复核。",
+  "user_roles": ["实验室协调员", "校准技师", "质量复核员"],
+  "entities": ["device", "calibration-run", "measurement", "review"],
+  "workflows": [
+    {"id": "schedule-calibration", "name": "登记并安排校准", "actor": "实验室协调员", "entry": "POST /devices and POST /runs", "steps": ["登记可校准设备", "创建带阶段计划的运行"], "success": "返回 planned 运行", "failure": "不可校准设备被拒绝", "verification": "创建设备后创建运行"},
+    {"id": "record-measurement", "name": "执行并提交测量", "actor": "校准技师", "entry": "POST /runs/{id}/measurements", "steps": ["启动运行", "按顺序记录阶段读数"], "success": "运行进入 awaiting_review", "failure": "阶段乱序或读数非法", "verification": "提交两个阶段测量"},
+    {"id": "review-calibration", "name": "复核校准结论", "actor": "质量复核员", "entry": "POST /runs/{id}/review", "steps": ["读取偏差摘要", "接受或拒绝运行"], "success": "设备可用性被更新", "failure": "未完成运行不能复核", "verification": "复核已完成的运行"}
+  ],
+  "module_plan": [
+    {"package": "internal/domain", "workflow_ids": ["schedule-calibration", "record-measurement", "review-calibration"]},
+    {"package": "internal/engine", "workflow_ids": ["schedule-calibration", "record-measurement", "review-calibration"]},
+    {"package": "internal/store", "workflow_ids": ["schedule-calibration", "record-measurement", "review-calibration"]},
+    {"package": "internal/httpapi", "workflow_ids": ["schedule-calibration", "record-measurement", "review-calibration"]}
+  ],
+  "interfaces": [
+    {"name": "device and run API", "workflow_ids": ["schedule-calibration", "record-measurement"]},
+    {"name": "review API", "workflow_ids": ["review-calibration"]}
+  ]
+}
