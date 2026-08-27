@@ -1,0 +1,14 @@
+{
+  "shape": "backend",
+  "service": {
+    "command": "go run ./cmd/calibration-server",
+    "startup_timeout_seconds": 20,
+    "health": {"url": "http://127.0.0.1:18091/healthz", "method": "GET", "status": 200, "contains": "ok"},
+    "api": {"url": "http://127.0.0.1:18091/devices", "method": "POST", "body": "{\"name\":\"audit-device\",\"capability\":\"thermal\"}", "status": 201, "contains": "audit-device"}
+  },
+  "workflow_checks": [
+    {"workflow_id": "schedule-calibration", "url": "http://127.0.0.1:18091/devices", "method": "POST", "body": "{\"name\":\"schedule-device\",\"capability\":\"optical\"}", "status": 201, "contains": "schedule-device"},
+    {"workflow_id": "record-measurement", "url": "http://127.0.0.1:18091/demo/measurement-workflow", "method": "POST", "body": "{}", "status": 200, "contains": "awaiting_review"},
+    {"workflow_id": "review-calibration", "url": "http://127.0.0.1:18091/demo/review-workflow", "method": "POST", "body": "{}", "status": 200, "contains": "approved"}
+  ]
+}
