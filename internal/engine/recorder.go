@@ -68,12 +68,13 @@ func (e *Engine) RecordMeasurement(in RecordMeasurementInput) (RecordMeasurement
 		return RecordMeasurementResult{}, err
 	}
 	// 首次提交测量时把运行从 planned 转为 running。
+	// 设备在安排时已进入 calibrating，此处保持不变以确保独占。
 	if run.Status == domain.RunPlanned {
 		_ = e.store.Runs().Apply(run.ID, func(r *domain.CalibrationRun) error {
 			return r.Start(e.now())
 		})
 		_ = e.store.Devices().Apply(run.DeviceID, func(d *domain.Device) error {
-			d.Status = domain.DeviceReady
+			d.Status = domain.DeviceCalibrating
 			d.UpdatedAt = e.now()
 			return nil
 		})

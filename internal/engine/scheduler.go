@@ -56,28 +56,38 @@ type ScheduleRunInput struct {
 
 // ScheduleRun 创建一条待开始的校准运行。
 // 服务会校验设备处于可校准状态、协议不为空，并为运行生成阶段计划。
+// 设备独占通过原子地把 ready 切换到 calibrating 抢占，确保并发调度下
+// 同一台设备不会同时进入两个运行。
 func (e *Engine) ScheduleRun(in ScheduleRunInput) (domain.CalibrationRun, error) {
 	device, err := e.store.Devices().Get(in.DeviceID)
 	if err != nil {
 		return domain.CalibrationRun{}, err
 	}
-	maintenance := device.CanSchedule()
-	if maintenance.BlockNewRuns {
-		return domain.CalibrationRun{}, e.deviceBlockedError(device, maintenance)
-	}
-	// 已有进行中的运行时不允许叠加。
-	if active := e.store.Runs().ActiveForDevice(device.ID); len(active) > 0 {
-		return domain.CalibrationRun{}, domain.NewError(domain.CodeRunAlreadyActive, "device already has an active run")
-	}
+	// 协议解析与能力匹配是纯计算，先在锁外完成以减少临界区。
 	protocol, err := e.resolveProtocol(in)
 	if err != nil {
 		return domain.CalibrationRun{}, err
 	}
-	// 设备能力必须与协议能力一致。
 	if device.Capability != protocol.Capability {
 		return domain.CalibrationRun{}, domain.NewError(domain.CodeValidation, "protocol capability does not match device")
 	}
 	now := e.now()
+	// 原子地抢占设备：只有 ready 才能切换到 calibrating。
+	maintenance, reserved := e.store.Devices().TryReserveForCalibration(device.ID, now)
+	if !reserved {
+		// 设备被限制/退役，或已被并发请求抢走——按维护结论返回错误。
+		return domain.CalibrationRun{}, e.deviceBlockedError(device, maintenance)
+	}
+	// 已抢占设备后再做冗余的活跃运行检查，确保不会与历史数据冲突。
+	if active := e.store.Runs().ActiveForDevice(device.ID); len(active) > 0 {
+		// 既然已有活跃运行，说明抢占前设备不应处于 ready，回滚为 ready。
+		_ = e.store.Devices().Apply(device.ID, func(d *domain.Device) error {
+			d.Status = domain.DeviceReady
+			d.UpdatedAt = now
+			return nil
+		})
+		return domain.CalibrationRun{}, domain.NewError(domain.CodeRunAlreadyActive, "device already has an active run")
+	}
 	run := domain.CalibrationRun{
 		ID:         domain.NewID(domain.RunIDPrefix),
 		DeviceID:   device.ID,
@@ -90,14 +100,14 @@ func (e *Engine) ScheduleRun(in ScheduleRunInput) (domain.CalibrationRun, error)
 		UpdatedAt:  now,
 	}
 	if err := e.store.Runs().Save(run); err != nil {
+		// 保存失败时把设备回滚到 ready，避免悬挂占用。
+		_ = e.store.Devices().Apply(device.ID, func(d *domain.Device) error {
+			d.Status = domain.DeviceReady
+			d.UpdatedAt = now
+			return nil
+		})
 		return domain.CalibrationRun{}, err
 	}
-	// 设备进入校准中，避免在测量阶段被再次调度。
-	_ = e.store.Devices().Apply(device.ID, func(d *domain.Device) error {
-		d.Status = domain.DeviceReady
-		d.UpdatedAt = now
-		return nil
-	})
 	e.recordEvent(domain.EventRunScheduled, run.ID, device.ID, "scheduled run for "+device.Name)
 	return run, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"sort"
 	"sync"
+	"time"
 
 	"example.com/calibration-orchestrator/internal/domain"
 )
@@ -107,4 +108,24 @@ func (r *DeviceRepository) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.devices)
+}
+
+// TryReserveForCalibration 在写锁内将设备从 ready 原子地切换到 calibrating。
+// 成功表示设备已被本调用独占，可安全创建运行；失败表示设备不可用，
+// 返回 MaintenanceState 以便调用方映射为具体的领域错误。
+func (r *DeviceRepository) TryReserveForCalibration(id string, now time.Time) (domain.MaintenanceState, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.devices[id]
+	if !ok {
+		return domain.MaintenanceState{Reason: "device not found", BlockNewRuns: true}, false
+	}
+	maintenance := d.Status.Evaluate()
+	if maintenance.BlockNewRuns {
+		return maintenance, false
+	}
+	d.Status = domain.DeviceCalibrating
+	d.UpdatedAt = now
+	r.devices[d.ID] = d
+	return maintenance, true
 }

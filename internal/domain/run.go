@@ -16,9 +16,23 @@ const (
 )
 
 // IsTerminal 报告运行是否处于不会再变化的终态。
+// approved、rejected 与 cancelled 之外的运行都仍可能继续推进，
+// 因此 planned、running、awaiting_review 均不是终态。
 func (s RunStatus) IsTerminal() bool {
 	switch s {
-	case RunRunning, RunApproved, RunRejected, RunCancelled:
+	case RunApproved, RunRejected, RunCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsActive 报告运行是否仍占用设备，即尚未进入终态且未被取消。
+// 处于 planned、running 或 awaiting_review 的运行都应保持设备独占，
+// 直到复核完成或运行被取消为止。
+func (s RunStatus) IsActive() bool {
+	switch s {
+	case RunPlanned, RunRunning, RunAwaitingReview:
 		return true
 	default:
 		return false

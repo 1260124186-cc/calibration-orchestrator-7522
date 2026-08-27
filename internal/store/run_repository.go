@@ -68,8 +68,9 @@ func (r *RunRepository) List() []domain.CalibrationRun {
 	return out
 }
 
-// ActiveForDevice 返回某设备当前未进入终态的运行。
-// 用于在调度新运行前判断是否已有进行中的校准。
+// ActiveForDevice 返回某设备当前仍占用设备的运行。
+// 处于 planned、running 或 awaiting_review 的运行都视为活跃，
+// 直到复核完成或运行被取消/进入终态后才释放设备独占。
 func (r *RunRepository) ActiveForDevice(deviceID string) []domain.CalibrationRun {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -77,7 +78,7 @@ func (r *RunRepository) ActiveForDevice(deviceID string) []domain.CalibrationRun
 	out := make([]domain.CalibrationRun, 0)
 	for _, id := range ids {
 		run := r.runs[id]
-		if run.Status != domain.RunPlanned && !run.Status.IsTerminal() && run.Status != domain.RunCancelled {
+		if run.Status.IsActive() {
 			out = append(out, run)
 		}
 	}
