@@ -60,6 +60,11 @@ func (r *MeasurementRepository) Save(m domain.Measurement) error {
 func (r *MeasurementRepository) ForRun(runID string) []domain.Measurement {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.forRunLocked(runID)
+}
+
+// forRunLocked 是 ForRun 的无锁版本，调用方须已持有读锁或写锁。
+func (r *MeasurementRepository) forRunLocked(runID string) []domain.Measurement {
 	phaseMap := r.byRunPhase[runID]
 	out := make([]domain.Measurement, 0, len(phaseMap))
 	for _, id := range phaseMap {

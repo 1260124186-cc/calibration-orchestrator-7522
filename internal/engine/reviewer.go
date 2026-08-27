@@ -23,6 +23,8 @@ type ReviewRunResult struct {
 // ReviewRun 接受或拒绝待复核运行。
 // 服务依据测量摘要、设备状态和复核意见更新运行与设备可用性。
 // 接受合格运行会让设备恢复可用，拒绝或发现偏差会阻止设备被安排到新的运行。
+// 整个复核流程在单一写锁下原子完成，保证运行终态、设备状态、复核记录
+// 与审计事件要么全部可见，要么全部不变，杜绝并发复核时的错位。
 func (e *Engine) ReviewRun(in ReviewRunInput) (ReviewRunResult, error) {
 	validated, err := domain.NewRunReviewInput{
 		Decision: in.Decision,
@@ -32,65 +34,115 @@ func (e *Engine) ReviewRun(in ReviewRunInput) (ReviewRunResult, error) {
 	if err != nil {
 		return ReviewRunResult{}, err
 	}
-	run, err := e.store.Runs().Get(in.RunID)
-	if err != nil {
-		return ReviewRunResult{}, err
-	}
-	if !run.Status.CanReview() {
-		return ReviewRunResult{}, domain.NewError(domain.CodeRunNotAwaitingReview, "run is not awaiting review")
-	}
-	if e.store.Reviews().HasReview(run.ID) {
-		return ReviewRunResult{}, domain.ErrReviewAlreadyDecided
-	}
-	device, err := e.store.Devices().Get(run.DeviceID)
-	if err != nil {
-		return ReviewRunResult{}, err
-	}
-	measurements := e.store.Measurements().ForRun(run.ID)
-	if !run.IsComplete(measurements) {
-		return ReviewRunResult{}, domain.NewError(domain.CodeRunNotAwaitingReview, "run has incomplete phases")
-	}
-	impact := domain.DecideDeviceImpact(device, run, validated.Decision, measurements)
-	review := domain.ComposeReview(
-		domain.NewID(domain.ReviewIDPrefix),
-		run.ID,
-		validated,
-		impact,
-		e.now(),
-	)
-	if err := e.store.Reviews().Save(review); err != nil {
-		return ReviewRunResult{}, err
-	}
-	// 更新运行终态与设备可用性。
-	now := e.now()
-	_ = e.store.Runs().Apply(run.ID, func(r *domain.CalibrationRun) error {
-		if validated.Decision == domain.ReviewAccept {
-			r.Approve(now)
-		} else {
-			r.Reject(now)
+
+	var result ReviewRunResult
+	var reviewErr error
+
+	e.store.WithWriteLock(func() {
+		txn := e.store.Txn()
+
+		run, err := txn.Run(in.RunID)
+		if err != nil {
+			reviewErr = err
+			return
 		}
-		return nil
+		if !run.Status.CanReview() {
+			reviewErr = domain.NewError(domain.CodeRunNotAwaitingReview, "run is not awaiting review")
+			return
+		}
+		if txn.HasReview(run.ID) {
+			reviewErr = domain.ErrReviewAlreadyDecided
+			return
+		}
+		device, err := txn.Device(run.DeviceID)
+		if err != nil {
+			reviewErr = err
+			return
+		}
+		measurements := txn.MeasurementsForRun(run.ID)
+		if !run.IsComplete(measurements) {
+			reviewErr = domain.NewError(domain.CodeRunNotAwaitingReview, "run has incomplete phases")
+			return
+		}
+
+		now := e.now()
+		impact := domain.DecideDeviceImpact(device, run, validated.Decision, measurements)
+		review := domain.ComposeReview(
+			domain.NewID(domain.ReviewIDPrefix),
+			run.ID,
+			validated,
+			impact,
+			now,
+		)
+
+		// 1. 保存复核记录（内部包含唯一性检查，与上面 HasReview 形成原子 TOCTOU 屏障）。
+		if err := txn.SaveReview(review); err != nil {
+			reviewErr = err
+			return
+		}
+
+		// 2. 更新运行终态。
+		if err := txn.ApplyRun(run.ID, func(r *domain.CalibrationRun) error {
+			if validated.Decision == domain.ReviewAccept {
+				r.Approve(now)
+			} else {
+				r.Reject(now)
+			}
+			return nil
+		}); err != nil {
+			reviewErr = err
+			return
+		}
+
+		// 3. 更新设备可用性。
+		if err := txn.ApplyDevice(device.ID, func(d *domain.Device) error {
+			d.Status = impact.NextStatus
+			d.UpdatedAt = now
+			return nil
+		}); err != nil {
+			reviewErr = err
+			return
+		}
+
+		// 4. 在同一把锁内重新读取最新状态，确保返回给调用方的
+		//    运行与设备已反映本次复核副作用。
+		run, _ = txn.Run(run.ID)
+		device, _ = txn.Device(device.ID)
+		summary := domain.BuildSummary(run, measurements, now)
+
+		// 5. 记录审计事件，仍在同一把写锁内，保证不会出现
+		//    “状态已变但审计缺失”的中间态。
+		txn.AppendEvent(domain.NewEvent(
+			domain.NewID("evt"),
+			domain.EventRunReviewed, run.ID, device.ID,
+			"reviewed as "+string(review.Outcome), now,
+		))
+		if impact.Restrict {
+			txn.AppendEvent(domain.NewEvent(
+				domain.NewID("evt"),
+				domain.EventDeviceRestricted, run.ID, device.ID,
+				impact.Reason, now,
+			))
+		} else {
+			txn.AppendEvent(domain.NewEvent(
+				domain.NewID("evt"),
+				domain.EventDeviceRestored, run.ID, device.ID,
+				impact.Reason, now,
+			))
+		}
+
+		result = ReviewRunResult{
+			Run:     run,
+			Review:  review,
+			Summary: summary,
+			Device:  device,
+		}
 	})
-	_ = e.store.Devices().Apply(device.ID, func(d *domain.Device) error {
-		d.Status = impact.NextStatus
-		d.UpdatedAt = now
-		return nil
-	})
-	run, _ = e.store.Runs().Get(run.ID)
-	device, _ = e.store.Devices().Get(device.ID)
-	summary := domain.BuildSummary(run, measurements, now)
-	e.recordEvent(domain.EventRunReviewed, run.ID, device.ID, "reviewed as "+string(review.Outcome))
-	if impact.Restrict {
-		e.recordEvent(domain.EventDeviceRestricted, run.ID, device.ID, impact.Reason)
-	} else {
-		e.recordEvent(domain.EventDeviceRestored, run.ID, device.ID, impact.Reason)
+
+	if reviewErr != nil {
+		return ReviewRunResult{}, reviewErr
 	}
-	return ReviewRunResult{
-		Run:     run,
-		Review:  review,
-		Summary: summary,
-		Device:  device,
-	}, nil
+	return result, nil
 }
 
 // CancelRun 取消一条尚未进入待复核的运行。

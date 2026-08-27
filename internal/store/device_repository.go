@@ -45,6 +45,11 @@ func (r *DeviceRepository) Save(d domain.Device) error {
 func (r *DeviceRepository) Get(id string) (domain.Device, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.getLocked(id)
+}
+
+// getLocked 是 Get 的无锁版本，调用方须已持有读锁或写锁。
+func (r *DeviceRepository) getLocked(id string) (domain.Device, error) {
 	d, ok := r.devices[id]
 	if !ok {
 		return domain.Device{}, domain.ErrDeviceNotFound
@@ -82,8 +87,13 @@ func (r *DeviceRepository) List() []domain.Device {
 
 // Apply 在写锁内对设备执行任意变更函数，便于复合更新。
 func (r *DeviceRepository) Apply(id string, fn func(*domain.Device) error) error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.applyLocked(id, fn)
+}
+
+// applyLocked 是 Apply 的无锁版本，调用方须已持有写锁。
+func (r *DeviceRepository) applyLocked(id string, fn func(*domain.Device) error) error {
 	d, ok := r.devices[id]
 	if !ok {
 		return domain.ErrDeviceNotFound

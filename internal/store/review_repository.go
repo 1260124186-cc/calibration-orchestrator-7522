@@ -24,8 +24,13 @@ func newReviewRepository(mu *sync.RWMutex) *ReviewRepository {
 
 // Save 写入一条复核记录；若该运行已存在复核则返回冲突错误。
 func (r *ReviewRepository) Save(review domain.Review) error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.saveLocked(review)
+}
+
+// saveLocked 是 Save 的无锁版本，调用方须已持有写锁。
+func (r *ReviewRepository) saveLocked(review domain.Review) error {
 	if _, exists := r.byRun[review.RunID]; exists {
 		return domain.ErrReviewAlreadyDecided
 	}

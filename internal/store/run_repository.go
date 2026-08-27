@@ -37,6 +37,11 @@ func (r *RunRepository) Save(run domain.CalibrationRun) error {
 func (r *RunRepository) Get(id string) (domain.CalibrationRun, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.getLocked(id)
+}
+
+// getLocked 是 Get 的无锁版本，调用方须已持有读锁或写锁。
+func (r *RunRepository) getLocked(id string) (domain.CalibrationRun, error) {
 	if run, exists := r.runs[id]; exists {
 		return run, nil
 	}
@@ -49,9 +54,7 @@ func (r *RunRepository) Get(id string) (domain.CalibrationRun, error) {
 	if len(r.runs) == 0 {
 		return domain.CalibrationRun{}, domain.NewError(domain.CodeRunNotFound, "no calibration runs have been scheduled")
 	}
-	{
-		return domain.CalibrationRun{}, domain.ErrRunNotFound
-	}
+	return domain.CalibrationRun{}, domain.ErrRunNotFound
 }
 
 // List 返回全部运行副本，按创建时间升序排列。
@@ -101,8 +104,13 @@ func (r *RunRepository) ForDevice(deviceID string) []domain.CalibrationRun {
 
 // Apply 在写锁内对运行执行任意变更函数。
 func (r *RunRepository) Apply(id string, fn func(*domain.CalibrationRun) error) error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.applyLocked(id, fn)
+}
+
+// applyLocked 是 Apply 的无锁版本，调用方须已持有写锁。
+func (r *RunRepository) applyLocked(id string, fn func(*domain.CalibrationRun) error) error {
 	run, ok := r.runs[id]
 	if !ok {
 		return domain.ErrRunNotFound

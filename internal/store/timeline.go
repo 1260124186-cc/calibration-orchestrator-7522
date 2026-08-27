@@ -19,8 +19,13 @@ func newTimeline(mu *sync.RWMutex) *Timeline {
 
 // Append 追加一条事件到时间线末尾。
 func (t *Timeline) Append(e domain.Event) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.appendLocked(e)
+}
+
+// appendLocked 是 Append 的无锁版本，调用方须已持有写锁。
+func (t *Timeline) appendLocked(e domain.Event) {
 	t.events = append(t.events, e)
 }
 
